@@ -20,7 +20,7 @@ def human_type(
     max_sec: float = 0.2,
 ) -> None:
     """Clear a Playwright locator and type text with per-character jitter."""
-    locator.click()
+    # fill() focuses the field even when Bing has scrolled its header off screen.
     locator.fill("")
     for char in text:
         locator.press_sequentially(

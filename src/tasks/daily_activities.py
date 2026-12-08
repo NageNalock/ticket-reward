@@ -4,9 +4,10 @@ from collections import Counter
 from typing import Any
 
 from loguru import logger
+from playwright.sync_api import Error as PlaywrightError
 
 from src.browser.anti_detection import random_delay
-from src.rewards.panel_parser import PanelParser, TaskCard, find_task
+from src.rewards.panel_parser import REWARDS_PANEL_URL, PanelParser, TaskCard, find_task
 from src.tasks.keyword_search import KeywordSearchTask
 from src.tasks.puzzle import PuzzleTask
 from src.tasks.quiz import QuizTask
@@ -29,10 +30,11 @@ class DailyActivitiesTask:
             "skipped": [],
         }
         try:
-            page.goto("https://www.bing.com/", wait_until="domcontentloaded")
-            random_delay(1.5, 3)
             parser = PanelParser(page)
-            if not parser.open_panel():
+            for _ in range(2):
+                if self._load_panel(page, parser):
+                    break
+            else:
                 results["failed"].append("Rewards 面板未找到")
                 parser.capture_diagnostics("rewards-panel-not-found")
                 return results
@@ -106,22 +108,27 @@ class DailyActivitiesTask:
         return ""
 
     @staticmethod
+    def _load_panel(page: Any, parser: PanelParser) -> bool:
+        try:
+            page.goto(REWARDS_PANEL_URL, wait_until="domcontentloaded")
+            return parser.open_panel()
+        except PlaywrightError as exc:
+            logger.warning(f"加载 Rewards 面板失败 ({type(exc).__name__})")
+            return False
+
+    @staticmethod
     def _rebind_task(page: Any, parser: PanelParser, original: TaskCard) -> TaskCard | None:
         candidates = parser.parse_tasks()
-        if not candidates:
-            if "bing.com" not in page.url.lower():
-                page.goto("https://www.bing.com/", wait_until="domcontentloaded")
-            parser.open_panel()
-            candidates = parser.parse_tasks()
+        if not candidates and DailyActivitiesTask._load_panel(page, parser):
+            candidates = parser.parse_tasks(timeout_ms=8_000)
         return find_task(original, candidates)
 
     def _wait_for_completion(self, page: Any, task: TaskCard) -> bool:
         """Reload the flyout and trust only Bing's Offer Completed marker."""
         for attempt in range(1, self.VERIFY_ATTEMPTS + 1):
             page.wait_for_timeout(self.VERIFY_DELAY_MS)
-            page.goto("https://www.bing.com/", wait_until="domcontentloaded")
             parser = PanelParser(page)
-            if not parser.open_panel():
+            if not self._load_panel(page, parser):
                 logger.warning(f"完成校验 {attempt}/{self.VERIFY_ATTEMPTS}: Rewards 面板未找到")
                 continue
             state = parser.task_state(task, timeout_ms=8_000)

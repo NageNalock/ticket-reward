@@ -185,6 +185,37 @@ class ActivityBrowserTests(unittest.TestCase):
             "skipped": ["完成此拼图 (已完成)"],
         })
 
+    def test_new_flyout_binds_one_link_per_activity_and_reads_its_own_status(self) -> None:
+        self.page.set_content("""
+          <main>
+            <div><div><span>1,234</span><span class="text-labelControl">分</span></div></div>
+            <section id="streaks"><button class="progressCard">连续打卡<br>+30</button></section>
+            <section id="dailyset"><h2>每日活动</h2>
+              <a href="/search?q=example"><div class="outerCard"><div class="innerCard">
+                <p class="text-globalBody2Strong">示例活动</p>
+                <p class="text-fgCtrlNeutralSecondaryRest">示例说明</p>
+                <p class="text-metadata">+10</p></div></div></a>
+            </section>
+            <section id="moreactivities"><a href="/search?q=bonus">
+              <p class="text-globalBody2Strong">示例活动</p>
+              <p class="text-metadata">10</p><div class="text-metadata">已完成</div>
+            </a></section>
+          </main>""")
+        parser = PanelParser(self.page)
+        daily, extra = parser.parse_tasks()
+        self.assertEqual((daily.section, daily.points, daily.description),
+                         ("daily", 10, "示例说明"))
+        self.assertEqual(daily.element.evaluate("n => n.tagName"), "A")
+        self.assertEqual(extra.section, "extra")
+        self.assertEqual(parser.task_state(daily), "pending")
+        self.assertEqual(parser.task_state(extra), "completed")
+        self.assertEqual(parser.get_current_points(), 1234)
+        daily.element.evaluate("""a => {
+            a.querySelector('.text-metadata').textContent = '10';
+            a.insertAdjacentHTML('beforeend', '<div class="text-metadata">已完成</div>');
+        }""")
+        self.assertEqual(parser.task_state(daily), "completed")
+
     def test_nested_link_metadata_does_not_duplicate_or_strip_card(self) -> None:
         self.page.set_content("""<div class="promo_cont" aria-label="Offer not Completed">
           <a data-offer-id="nested" href="https://www.bing.com/search?q=example">

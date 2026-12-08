@@ -13,6 +13,8 @@ from playwright.sync_api import Error as PlaywrightError
 
 from src.utils.storage import project_path
 
+REWARDS_PANEL_URL = "https://cn.bing.com/?rwgbopen=1"
+
 POINT_PATTERN = re.compile(r"(?<!\+)\b(\d{1,3}(?:[,\s.]\d{3})+|\d+)\b")
 TASK_POINT_PATTERN = re.compile(r"\+\s*(\d+)")
 POINT_LABEL_PATTERN = re.compile(
@@ -169,6 +171,8 @@ class PanelParser:
         "[class*='card' i]",
         "a[href*='rewards']",
     )
+    ACTIVITY_SECTIONS = "section:is(#dailyset, #moreactivities)"
+    ACTIVITY_LINKS = f"{ACTIVITY_SECTIONS} a[href]:has(p.text-globalBody2Strong)"
     OFFER_CARD_SELECTOR = ".promo_cont, [data-offer-id], [data-offerid], [data-task-id]"
 
     def __init__(self, page: Any):
@@ -212,7 +216,7 @@ class PanelParser:
                         return True
                 finally:
                     frame_element.dispose()
-            markers = root.locator(f"{self.OFFER_CARD_SELECTOR}, #daily_set_card")
+            markers = root.locator(f"{self.OFFER_CARD_SELECTOR}, #daily_set_card, {self.ACTIVITY_SECTIONS}")
             if any(markers.nth(index).is_visible() for index in range(min(markers.count(), 10))):
                 return True
             labels = root.get_by_text(POINT_LABEL_PATTERN, exact=True)
@@ -247,6 +251,18 @@ class PanelParser:
         if roots[0] is not self.page:
             roots.append(self.page)
         for root in roots:
+            # The new flyout renders the numeric balance and its unit in sibling elements.
+            # Scope the short unit to the panel header above the activity sections.
+            if root.locator(self.ACTIVITY_SECTIONS).count():
+                units = root.locator("main > div span.text-labelControl").filter(
+                    has_text=re.compile(r"^(?:分|points?)$", re.IGNORECASE)
+                )
+                for unit in units.all():
+                    if unit.is_visible():
+                        text = unit.locator("..").inner_text(timeout=1_500)
+                        match = re.fullmatch(r"\s*([\d,]+)\s*(?:分|points?)\s*", text, re.I)
+                        if match:
+                            return int(match[1].replace(",", ""))
             labels = root.get_by_text(POINT_LABEL_PATTERN, exact=True)
             for index in range(min(labels.count(), 5)):
                 label = labels.nth(index)
@@ -317,7 +333,11 @@ class PanelParser:
         previous = None
         stable_since = monotonic()
         while True:
-            tasks = self._parse_tasks_once()
+            try:
+                tasks = self._parse_tasks_once()
+            except PlaywrightError:
+                # The session iframe can be replaced by the flyout during hydration.
+                tasks = []
             now = monotonic()
             if now >= deadline:
                 return tasks
@@ -342,6 +362,14 @@ class PanelParser:
     def _parse_tasks_once(self) -> list[TaskCard]:
         """Read both Daily Set and extra offers, preserving distinct same-title cards."""
         root = self._root()
+        if root.locator(self.ACTIVITY_SECTIONS).count():
+            # Only the enclosing activity links are offers. Nested styling elements,
+            # search suggestions and streak progress also contain card classes or +N.
+            return [
+                self._parse_card(card, card.inner_text(timeout=1_500).strip(), modern=True)
+                for card in root.locator(self.ACTIVITY_LINKS).all()
+                if card.is_visible()
+            ]
         cards = root.locator(self.OFFER_CARD_SELECTOR)
         structured = bool(cards.count())
         if not structured:
@@ -408,9 +436,9 @@ class PanelParser:
             )
         )
 
-    def _parse_card(self, card: Any, text: str) -> TaskCard:
-        title_node = card.locator(".promo-title").first
-        description_node = card.locator(".promo-desc").first
+    def _parse_card(self, card: Any, text: str, *, modern: bool = False) -> TaskCard:
+        title_node = card.locator("p.text-globalBody2Strong" if modern else ".promo-title").first
+        description_node = card.locator("p.text-fgCtrlNeutralSecondaryRest" if modern else ".promo-desc").first
         title = title_node.inner_text(timeout=1_500).strip() if title_node.count() else ""
         description = (
             description_node.inner_text(timeout=1_500).strip() if description_node.count() else ""
@@ -420,7 +448,7 @@ class PanelParser:
             title = lines[0] if lines else "未命名任务"
             description = description or (lines[1] if len(lines) > 1 else "")
 
-        point_chip = card.locator(".point_cont").first
+        point_chip = card.locator("p.text-metadata" if modern else ".point_cont").first
         point_text = ""
         point_aria = ""
         if point_chip.count():
@@ -452,13 +480,18 @@ class PanelParser:
                 link?.getAttribute(attr)).find(Boolean) || '';
             return {offerId, domId: node.id || link?.id || '',
                 href: link?.getAttribute('href') || '',
-                section: node.closest('#daily_set_card') ? 'daily' : 'extra'};
+                section: node.closest('#daily_set_card, section#dailyset') ? 'daily' : 'extra'};
         }""")
         href = identity["href"]
 
         aria_label = card.get_attribute("aria-label") or ""
         completed = offer_is_completed(aria_label)
         explicitly_pending = "not completed" in aria_label.lower() or "未完成" in aria_label
+        if modern and not explicitly_pending:
+            status = card.locator(".text-metadata").filter(
+                has_text=re.compile(r"^(?:已完成|completed)$", re.I)
+            )
+            completed = completed or any(label.is_visible() for label in status.all())
         if not explicitly_pending and not completed:
             classes = (card.get_attribute("class") or "").lower().split()
             completed = bool({"completed", "complete"}.intersection(classes))

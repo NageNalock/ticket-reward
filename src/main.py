@@ -13,7 +13,7 @@ from loguru import logger
 from playwright.sync_api import Error as PlaywrightError
 
 from src.browser.browser_manager import BrowserManager
-from src.rewards.panel_parser import PanelParser
+from src.rewards.panel_parser import REWARDS_PANEL_URL, PanelParser
 from src.rewards.points_tracker import PointsTracker
 from src.tasks.daily_activities import DailyActivitiesTask
 from src.tasks.mobile_search import MobileSearchTask
@@ -74,7 +74,7 @@ def _read_points(context: Any, *, phase: str = "任务前") -> int | None:
         try:
             page = context.new_page()
             stage = "加载 Bing 首页"
-            page.goto("https://www.bing.com/", wait_until="domcontentloaded")
+            page.goto(REWARDS_PANEL_URL, wait_until="domcontentloaded")
             stage = "打开 Rewards 面板"
             parser = PanelParser(page)
             if not parser.open_panel():

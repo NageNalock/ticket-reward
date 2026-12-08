@@ -105,6 +105,17 @@ class SearchBrowserTests(unittest.TestCase):
         self.assert_completed(self.runner().run())
         self.assertEqual(self.home_visits, 2)
 
+    def test_scrolled_offscreen_header_accepts_next_search(self) -> None:
+        def hide_header_after_scroll(page: object, *_: object) -> None:
+            page.locator("#sb_form_q").evaluate(
+                "box => Object.assign(box.style, {position: 'fixed', top: '-100px'})"
+            )
+
+        self.context.set_default_timeout(1_000)
+        self.scroll.side_effect = hide_header_after_scroll
+        self.assert_completed(self.runner().run())
+        self.assertEqual(self.home_visits, 1)
+
     def test_failed_term_is_recorded_once_and_next_term_gets_a_fresh_page(self) -> None:
         self.home_errors = 2
         result = self.runner().run()
